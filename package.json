@@ -1,0 +1,20 @@
+{
+  "name": "onedrive-quick-sync",
+  "version": "1.0.0",
+  "description": "Mobile and desktop Obsidian plugin to sync your vault with Microsoft OneDrive",
+  "private": true,
+  "scripts": {
+    "dev": "node esbuild.config.mjs",
+    "build": "node esbuild.config.mjs production",
+    "typecheck": "tsc --noEmit -skipLibCheck",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "builtin-modules": "^4.0.0",
+    "esbuild": "^0.24.0",
+    "obsidian": "latest",
+    "typescript": "^5.6.3",
+    "vitest": "^2.1.4"
+  }
+}
