@@ -1,5 +1,8 @@
 import { Notice, Platform, Plugin } from "obsidian";
-import { DEFAULT_PLUGIN_DATA, DEFAULT_SETTINGS } from "./constants";
+import {
+  DEFAULT_PLUGIN_DATA,
+  mergePluginSettings,
+} from "./constants";
 import { OneDriveAuthManager } from "./onedrive/auth";
 import { OneDriveClient } from "./onedrive/client";
 import { SyncEngine } from "./sync/engine";
@@ -118,10 +121,7 @@ export default class OneDriveSyncPlugin extends Plugin {
   public async loadPluginData(): Promise<void> {
     const raw = (await this.loadData()) as Partial<PluginData> | null;
     this.data = {
-      settings: {
-        ...DEFAULT_SETTINGS,
-        ...(raw?.settings ?? {}),
-      },
+      settings: mergePluginSettings(raw?.settings),
       auth: raw?.auth ?? null,
       snapshot: raw?.snapshot ?? {},
       lastSyncTime: raw?.lastSyncTime ?? null,

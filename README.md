@@ -28,7 +28,10 @@ Synchronize your Obsidian vault with any folder in **Microsoft OneDrive** (Perso
 
 ---
 
-## Setup: Register a Free Azure App Client ID (2 Minutes)
+## Setup: Client ID (Works Out of the Box) / 无需注册即可登录
+
+- **Default Out-of-the-Box Setup**: The plugin comes pre-configured with Microsoft's official first-party **Microsoft Graph Command Line Tools** public Client ID (`14d82eec-204b-4c2f-b7e8-296a70dab67e`), so you can tap **登录 OneDrive** immediately without creating an Azure account.
+- **Custom Client ID (Optional)**: Any existing Client ID you configured is preserved across updates, and you can replace it with your own Azure App Client ID at any time:
 
 1. Open [Azure Portal (portal.azure.com)](https://portal.azure.com/) and sign in with your Microsoft account.
 2. Search for **Microsoft Entra ID** → **App registrations** → **New registration**.

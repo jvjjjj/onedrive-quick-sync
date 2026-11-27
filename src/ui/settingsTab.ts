@@ -1,4 +1,5 @@
 import { App, Notice, PluginSettingTab, Setting } from "obsidian";
+import { DEFAULT_PUBLIC_CLIENT_ID } from "../constants";
 import type OneDriveSyncPlugin from "../main";
 import type { ConflictStrategy, TenantType } from "../types";
 import { DeviceAuthModal } from "./deviceAuthModal";
@@ -96,10 +97,12 @@ export class OneDriveSyncSettingTab extends PluginSettingTab {
 
     new Setting(containerEl)
       .setName("Client ID（应用程序客户端 ID）")
-      .setDesc("可使用自己注册的 Azure 应用 ID，或直接点击右侧按钮使用免注册公共 Client ID。")
+      .setDesc(
+        "默认已填入微软官方 Microsoft Graph CLI 公共 Client ID（免注册开箱即用）；已设置的值不会覆盖，您也可以随时替换为自己的 Azure 应用 ID。"
+      )
       .addText((text) =>
         text
-          .setPlaceholder("xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx")
+          .setPlaceholder(DEFAULT_PUBLIC_CLIENT_ID)
           .setValue(settings.clientId)
           .onChange(async (val) => {
             settings.clientId = val.trim();
@@ -111,14 +114,14 @@ export class OneDriveSyncSettingTab extends PluginSettingTab {
           })
       )
       .addButton((btn) =>
-        btn.setButtonText("使用免 Azure 公共 ID").onClick(async () => {
-          settings.clientId = "d50ca740-c83f-4d1b-b616-12c519384f0c";
+        btn.setButtonText("恢复默认 ID").onClick(async () => {
+          settings.clientId = DEFAULT_PUBLIC_CLIENT_ID;
           this.plugin.authManager.updateConfig(
             settings.clientId,
             settings.tenant
           );
           await this.plugin.savePluginData();
-          new Notice("已填入公共 Client ID，请点击上方「登录 OneDrive」授权。");
+          new Notice("已恢复默认公共 Client ID。");
           this.display();
         })
       );
