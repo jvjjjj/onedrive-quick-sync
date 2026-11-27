@@ -80,10 +80,13 @@ export function buildConflictPath(path: string, timestamp = new Date()): string 
 }
 
 /**
- * Hard-excludes plugin credentials and device-specific workspace layouts from ever syncing.
+ * Hard-excludes plugin credentials, device-specific workspace layouts, and local Android .nomedia from ever syncing.
  */
 export function isHardExcluded(relPath: string, configDir: string): boolean {
   const cleanPath = normalizeVaultPath(relPath).toLowerCase();
+  if (cleanPath === ".nomedia") {
+    return true;
+  }
   const cleanCfg = normalizeVaultPath(configDir || ".obsidian").toLowerCase();
 
   const hardBlocked = [

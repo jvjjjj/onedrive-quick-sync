@@ -228,6 +228,19 @@ export class OneDriveSyncSettingTab extends PluginSettingTab {
       );
 
     new Setting(containerEl)
+      .setName("在仓库根目录自动创建 .nomedia")
+      .setDesc("防止 Android 手机系统相册扫描到笔记中的图片附件；该文件仅保留在本地不同步到云端。")
+      .addToggle((toggle) =>
+        toggle.setValue(settings.createNoMediaFile).onChange(async (val) => {
+          settings.createNoMediaFile = val;
+          await this.plugin.savePluginData();
+          if (val) {
+            await this.plugin.ensureNoMediaFile();
+          }
+        })
+      );
+
+    new Setting(containerEl)
       .setName("单文件大小上限 (MB)")
       .setDesc("手机端建议控制在 50 MB 以内，防止大附件导致内存溢出 (OOM)。设为 0 表示不限制。")
       .addText((text) =>
@@ -326,8 +339,9 @@ export class OneDriveSyncSettingTab extends PluginSettingTab {
     const resetBtn = actionRow2.createEl("button", { text: "重置同步快照缓存" });
     resetBtn.addEventListener("click", async () => {
       this.plugin.data.snapshot = {};
+      this.plugin.data.initialSyncCompleted = false;
       await this.plugin.savePluginData();
-      new Notice("已清空本地同步快照缓存。下次同步将重新比对所有文件哈希。");
+      new Notice("已清空本地同步快照缓存。下次同步将显示详细进度并重新比对所有文件哈希。");
     });
 
     if (this.plugin.lastReport) {

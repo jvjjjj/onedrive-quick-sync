@@ -23,6 +23,7 @@ export default class OneDriveSyncPlugin extends Plugin {
   private statusBarEl: HTMLElement | null = null;
   private autoSyncIntervalId: number | null = null;
   private startupTimeoutId: number | null = null;
+  private activeNotice: Notice | null = null;
 
   async onload(): Promise<void> {
     await this.loadPluginData();
@@ -97,6 +98,7 @@ export default class OneDriveSyncPlugin extends Plugin {
 
     this.addSettingTab(new OneDriveSyncSettingTab(this.app, this));
 
+    void this.ensureNoMediaFile();
     this.resetAutoSyncTimer();
 
     if (this.data.settings.syncOnStartup && this.authManager.isSignedIn()) {
@@ -116,16 +118,46 @@ export default class OneDriveSyncPlugin extends Plugin {
       window.clearInterval(this.autoSyncIntervalId);
       this.autoSyncIntervalId = null;
     }
+    this.clearActiveNotice();
+  }
+
+  public async ensureNoMediaFile(): Promise<void> {
+    if (!this.data.settings.createNoMediaFile) return;
+    try {
+      const exists = await this.app.vault.adapter.exists(".nomedia");
+      if (!exists) {
+        await this.app.vault.adapter.write(".nomedia", "");
+      }
+    } catch {
+      // Non-fatal: ignore adapter write failures
+    }
+  }
+
+  private clearActiveNotice(): void {
+    if (this.activeNotice) {
+      this.activeNotice.hide();
+      this.activeNotice = null;
+    }
+  }
+
+  private showSingleNotice(message: string, timeout = 5000): Notice {
+    this.clearActiveNotice();
+    const notice = new Notice(message, timeout);
+    this.activeNotice = notice;
+    return notice;
   }
 
   public async loadPluginData(): Promise<void> {
     const raw = (await this.loadData()) as Partial<PluginData> | null;
+    const hasSnapshot = Object.keys(raw?.snapshot ?? {}).length > 0;
     this.data = {
       settings: mergePluginSettings(raw?.settings),
       auth: raw?.auth ?? null,
       snapshot: raw?.snapshot ?? {},
       lastSyncTime: raw?.lastSyncTime ?? null,
       lastSyncSummary: raw?.lastSyncSummary ?? null,
+      initialSyncCompleted:
+        raw?.initialSyncCompleted ?? (hasSnapshot || Boolean(raw?.lastSyncTime)),
     };
   }
 
@@ -156,18 +188,18 @@ export default class OneDriveSyncPlugin extends Plugin {
 
   public async previewSync(direction: SyncDirection): Promise<void> {
     if (this.isSyncing) {
-      new Notice("正在同步中，请稍候...");
+      this.showSingleNotice("OneDrive 正在同步中，请稍候...");
       return;
     }
     if (!this.authManager.isSignedIn()) {
-      new Notice("请先在 OneDrive 同步设置中登录账号。");
+      this.showSingleNotice("请先在 OneDrive 同步设置中登录账号。");
       return;
     }
 
     this.isSyncing = true;
     this.setStatusBarText("OneDrive: 扫描中...");
     const scanNotice = Platform.isMobile
-      ? new Notice("OneDrive 正在扫描云端目录...", 0)
+      ? this.showSingleNotice("OneDrive 正在扫描云端目录...", 0)
       : null;
     try {
       const plan = await this.syncEngine.planSync(direction, (p) => {
@@ -176,7 +208,7 @@ export default class OneDriveSyncPlugin extends Plugin {
           scanNotice?.setMessage(p.detailText);
         }
       });
-      scanNotice?.hide();
+      this.clearActiveNotice();
       new SyncPreviewModal(this.app, {
         plan,
         onConfirm: () => {
@@ -184,9 +216,8 @@ export default class OneDriveSyncPlugin extends Plugin {
         },
       }).open();
     } catch (err) {
-      scanNotice?.hide();
       const classified = classifyError(err);
-      new Notice(
+      this.showSingleNotice(
         `[${classified.code}] 预览失败: ${classified.message}\n提示: ${classified.hint}`,
         10000
       );
@@ -201,15 +232,18 @@ export default class OneDriveSyncPlugin extends Plugin {
     opts?: { showResultModal?: boolean }
   ): Promise<void> {
     if (this.isSyncing) {
-      new Notice("OneDrive 正在同步中，请勿重复操作。");
+      this.showSingleNotice("OneDrive 正在同步中，请勿重复操作。");
       return;
     }
     if (!this.authManager.isSignedIn()) {
-      new Notice("[E_AUTH_NOT_SIGNED_IN] 尚未登录 OneDrive，请先前往设置完成授权。");
+      this.showSingleNotice(
+        "[E_AUTH_NOT_SIGNED_IN] 尚未登录 OneDrive，请先前往设置完成授权。"
+      );
       return;
     }
 
     const startedAt = Date.now();
+    const isFirstSync = !this.data.initialSyncCompleted;
     this.isSyncing = true;
     this.setStatusBarText("OneDrive: 同步中...");
 
@@ -218,12 +252,13 @@ export default class OneDriveSyncPlugin extends Plugin {
     let lastNoticeAt = 0;
 
     const ensureBackgroundNotice = () => {
-      if (!progressNotice && (Platform.isMobile || !progressModal)) {
-        progressNotice = new Notice("OneDrive 正在同步...", 0);
+      if (!progressNotice) {
+        progressNotice = this.showSingleNotice("OneDrive 正在同步...", 0);
       }
     };
 
-    if (opts?.showResultModal) {
+    // Only show detailed progress modal during the very first sync
+    if (isFirstSync) {
       progressModal = new SyncProgressModal(this.app, {
         onBackground: () => {
           progressModal = null;
@@ -231,8 +266,6 @@ export default class OneDriveSyncPlugin extends Plugin {
         },
       });
       progressModal.open();
-    } else if (Platform.isMobile) {
-      ensureBackgroundNotice();
     }
 
     this.client.setRetryListener((info) => {
@@ -240,7 +273,12 @@ export default class OneDriveSyncPlugin extends Plugin {
       const now = Date.now();
       if (progressNotice && now - lastNoticeAt >= 400) {
         lastNoticeAt = now;
-        const codeLabel = info.status === 429 ? "HTTP 429 限流" : info.status > 0 ? `HTTP ${info.status}` : "网络波动";
+        const codeLabel =
+          info.status === 429
+            ? "HTTP 429 限流"
+            : info.status > 0
+              ? `HTTP ${info.status}`
+              : "网络波动";
         progressNotice.setMessage(
           `OneDrive ${codeLabel}，${info.waitSec}s 后第 ${info.attempt}/${info.maxRetries} 次重试...`
         );
@@ -283,8 +321,20 @@ export default class OneDriveSyncPlugin extends Plugin {
         }
       });
 
+      await this.ensureNoMediaFile();
+
       this.lastReport = report;
+      const changedCount =
+        report.uploaded +
+        report.downloaded +
+        report.deletedLocal +
+        report.deletedRemote +
+        report.conflictsResolved;
       const summary = `↑${report.uploaded} ↓${report.downloaded} 删${report.deletedLocal + report.deletedRemote} 冲突${report.conflictsResolved}${report.errors.length > 0 ? ` 错${report.errors.length}` : ""}`;
+
+      if (changedCount > 0 || report.skippedUnchanged > 0 || report.errors.length === 0) {
+        this.data.initialSyncCompleted = true;
+      }
       this.data.lastSyncTime = report.finishedAt;
       this.data.lastSyncSummary = summary;
       await this.savePluginData();
@@ -292,18 +342,29 @@ export default class OneDriveSyncPlugin extends Plugin {
       this.setStatusBarText(`OneDrive: ${summary}`);
       progressModal?.close();
       progressModal = null;
+      this.clearActiveNotice();
+      progressNotice = null;
 
-      if (opts?.showResultModal || report.errors.length > 0) {
+      if (report.errors.length > 0) {
+        new SyncResultModal(this.app, report, {
+          version: this.manifest.version,
+          remoteFolderPath: this.data.settings.remoteFolderPath,
+        }).open();
+      } else if (isFirstSync || opts?.showResultModal) {
         new SyncResultModal(this.app, report, {
           version: this.manifest.version,
           remoteFolderPath: this.data.settings.remoteFolderPath,
         }).open();
       } else if (this.data.settings.showNotifications) {
-        new Notice(`OneDrive 同步完成 (${summary})`);
+        this.showSingleNotice(
+          changedCount === 0
+            ? "OneDrive 同步完成：已是最新，无变更"
+            : `OneDrive 同步完成 (${summary})`
+        );
       }
     } catch (err) {
       const classified = classifyError(err);
-      this.lastReport = {
+      const errReport: SyncReport = {
         direction,
         startedAt,
         finishedAt: Date.now(),
@@ -326,16 +387,21 @@ export default class OneDriveSyncPlugin extends Plugin {
           },
         ],
       };
+      this.lastReport = errReport;
       progressModal?.close();
       progressModal = null;
+      this.clearActiveNotice();
+      progressNotice = null;
       this.setStatusBarText(`OneDrive: 失败 [${classified.code}]`);
-      new Notice(
-        `[${classified.code}] 同步失败: ${classified.message}\n提示: ${classified.hint}`,
-        10000
-      );
+      new SyncResultModal(this.app, errReport, {
+        version: this.manifest.version,
+        remoteFolderPath: this.data.settings.remoteFolderPath,
+      }).open();
     } finally {
       this.client.setRetryListener(null);
-      (progressNotice as Notice | null)?.hide();
+      if (progressNotice) {
+        this.clearActiveNotice();
+      }
       this.isSyncing = false;
     }
   }

@@ -261,3 +261,14 @@
   margin-top: 4px;
   word-break: break-all;
 }
+
+.ods-clickable {
+  cursor: pointer;
+  padding: 4px 6px;
+  border-radius: 6px;
+  transition: background-color 0.15s ease;
+}
+
+.ods-clickable:hover {
+  background-color: var(--background-modifier-hover);
+}

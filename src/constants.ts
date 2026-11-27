@@ -14,6 +14,7 @@ export const DEFAULT_IGNORE_PATTERNS: string[] = [
   ".DS_Store",
   "Thumbs.db",
   "desktop.ini",
+  ".nomedia",
 ];
 
 export const DEFAULT_SETTINGS: PluginSettings = {
@@ -30,6 +31,7 @@ export const DEFAULT_SETTINGS: PluginSettings = {
   concurrency: 3,
   ignorePatterns: [...DEFAULT_IGNORE_PATTERNS],
   showNotifications: true,
+  createNoMediaFile: true,
 };
 
 export const DEFAULT_PLUGIN_DATA: PluginData = {
@@ -38,6 +40,7 @@ export const DEFAULT_PLUGIN_DATA: PluginData = {
   snapshot: {},
   lastSyncTime: null,
   lastSyncSummary: null,
+  initialSyncCompleted: false,
 };
 
 /**

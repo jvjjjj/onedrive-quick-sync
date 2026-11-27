@@ -24,6 +24,7 @@ export interface PluginSettings {
   concurrency: number;
   ignorePatterns: string[];
   showNotifications: boolean;
+  createNoMediaFile: boolean;
 }
 
 export interface AuthState {
@@ -51,6 +52,7 @@ export interface PluginData {
   snapshot: Record<string, SnapshotEntry>;
   lastSyncTime: number | null;
   lastSyncSummary: string | null;
+  initialSyncCompleted: boolean;
 }
 
 export interface DriveItem {

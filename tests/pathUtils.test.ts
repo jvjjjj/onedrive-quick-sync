@@ -43,6 +43,8 @@ describe("pathUtils", () => {
     ).toBe(true);
     expect(isHardExcluded(".obsidian/workspace.json", ".obsidian")).toBe(true);
     expect(isHardExcluded(".obsidian/workspace-mobile.json", ".obsidian")).toBe(true);
+    expect(isHardExcluded(".nomedia", ".obsidian")).toBe(true);
+    expect(shouldIgnorePath(".nomedia", [], ".obsidian", false)).toBe(true);
     expect(
       shouldIgnorePath(
         ".obsidian/plugins/onedrive-quick-sync/data.json",
