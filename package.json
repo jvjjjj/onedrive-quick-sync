@@ -1,6 +1,6 @@
 {
   "name": "onedrive-quick-sync",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Mobile and desktop Obsidian plugin to sync your vault with Microsoft OneDrive",
   "private": true,
   "scripts": {

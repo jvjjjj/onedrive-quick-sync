@@ -28,8 +28,25 @@ interface UploadSessionResponse {
   expirationDateTime?: string;
 }
 
-const ITEM_SELECT =
-  "id,name,size,file,folder,eTag,cTag,lastModifiedDateTime,parentReference,@microsoft.graph.downloadUrl";
+const REQUEST_TIMEOUT_MS = 45_000;
+
+function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new Error(`${label} 请求超时 (${Math.round(ms / 1000)}s)`));
+    }, ms);
+    promise.then(
+      (val) => {
+        clearTimeout(timer);
+        resolve(val);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
+}
 
 function getHeaderCaseInsensitive(
   headers: Record<string, string> | undefined,
@@ -82,10 +99,14 @@ export class OneDriveClient {
         headers["Authorization"] = `Bearer ${token}`;
       }
 
-      const res = await this.requester({
-        ...options,
-        headers,
-      });
+      const res = await withTimeout(
+        this.requester({
+          ...options,
+          headers,
+        }),
+        REQUEST_TIMEOUT_MS,
+        options.method ?? "GET"
+      );
 
       if (res.status === 401 && useAuth && !refreshedOn401) {
         refreshedOn401 = true;
@@ -126,8 +147,8 @@ export class OneDriveClient {
   public async getFolderByPath(remotePath: string): Promise<DriveItem | null> {
     const clean = normalizeRemoteRoot(remotePath);
     const url = clean
-      ? `${GRAPH_BASE_URL}/me/drive/root:/${encodeGraphPath(clean)}?$select=${ITEM_SELECT}`
-      : `${GRAPH_BASE_URL}/me/drive/root?$select=${ITEM_SELECT}`;
+      ? `${GRAPH_BASE_URL}/me/drive/root:/${encodeGraphPath(clean)}`
+      : `${GRAPH_BASE_URL}/me/drive/root`;
 
     const res = await this.requestWithRetry({ url, method: "GET" }, true);
     if (res.status === 404) return null;
@@ -205,8 +226,8 @@ export class OneDriveClient {
   public async listChildFolders(remotePath: string): Promise<DriveItem[]> {
     const clean = normalizeRemoteRoot(remotePath);
     let nextUrl: string | undefined = clean
-      ? `${GRAPH_BASE_URL}/me/drive/root:/${encodeGraphPath(clean)}:/children?$select=${ITEM_SELECT}&$top=200`
-      : `${GRAPH_BASE_URL}/me/drive/root/children?$select=${ITEM_SELECT}&$top=200`;
+      ? `${GRAPH_BASE_URL}/me/drive/root:/${encodeGraphPath(clean)}:/children?$top=200`
+      : `${GRAPH_BASE_URL}/me/drive/root/children?$top=200`;
 
     const folders: DriveItem[] = [];
     while (nextUrl) {
@@ -246,7 +267,7 @@ export class OneDriveClient {
 
       await runWithConcurrency(batch, concurrency, async ({ folderId, prefix }) => {
         let nextUrl: string | undefined =
-          `${GRAPH_BASE_URL}/me/drive/items/${folderId}/children?$select=${ITEM_SELECT}&$top=200`;
+          `${GRAPH_BASE_URL}/me/drive/items/${folderId}/children?$top=200`;
 
         while (nextUrl) {
           const res = await this.requestWithRetry({ url: nextUrl, method: "GET" }, true);
@@ -281,34 +302,45 @@ export class OneDriveClient {
   }
 
   /**
-   * Downloads file bytes via pre-authenticated `@microsoft.graph.downloadUrl` WITHOUT Authorization header.
+   * Downloads file bytes via pre-authenticated `@microsoft.graph.downloadUrl` WITHOUT Authorization header,
+   * or falls back to `/me/drive/items/{id}/content`.
    */
   public async downloadFile(item: RemoteFileMeta): Promise<ArrayBuffer> {
     let downloadUrl = item.downloadUrl;
     if (!downloadUrl) {
       const metaRes = await this.requestWithRetry(
         {
-          url: `${GRAPH_BASE_URL}/me/drive/items/${item.id}?$select=${ITEM_SELECT}`,
+          url: `${GRAPH_BASE_URL}/me/drive/items/${item.id}`,
           method: "GET",
         },
         true
       );
-      this.assertOk(metaRes, `获取文件 "${item.path}" 下载链接失败`);
-      const meta = parseJsonBody<DriveItem>(metaRes);
-      downloadUrl = meta?.["@microsoft.graph.downloadUrl"];
+      if (metaRes.status >= 200 && metaRes.status < 300) {
+        const meta = parseJsonBody<DriveItem>(metaRes);
+        downloadUrl = meta?.["@microsoft.graph.downloadUrl"];
+      }
     }
 
-    if (!downloadUrl) {
-      throw new Error(`无法获取 "${item.path}" 的预签名下载链接。`);
+    if (downloadUrl) {
+      // IMPORTANT: Do NOT send Authorization header to pre-authenticated downloadUrl
+      const res = await this.requestWithRetry(
+        { url: downloadUrl, method: "GET" },
+        false
+      );
+      this.assertOk(res, `下载文件 "${item.path}" 失败`);
+      return res.arrayBuffer;
     }
 
-    // IMPORTANT: Do NOT send Authorization header to pre-authenticated downloadUrl
-    const res = await this.requestWithRetry(
-      { url: downloadUrl, method: "GET" },
-      false
+    // Ultimate fallback: Graph /content endpoint
+    const contentRes = await this.requestWithRetry(
+      {
+        url: `${GRAPH_BASE_URL}/me/drive/items/${item.id}/content`,
+        method: "GET",
+      },
+      true
     );
-    this.assertOk(res, `下载文件 "${item.path}" 失败`);
-    return res.arrayBuffer;
+    this.assertOk(contentRes, `下载文件 "${item.path}" 失败`);
+    return contentRes.arrayBuffer;
   }
 
   public async uploadFile(

@@ -202,4 +202,48 @@ describe("OneDriveAuthManager & OneDriveClient", () => {
     expect(folder?.id).toBe("root-id");
     expect(attempts).toBe(2);
   });
+
+  it("falls back to /items/{id} without $select and /content when downloadUrl is missing", async () => {
+    const calls: HttpRequestOptions[] = [];
+    const payload = new Uint8Array([9, 8, 7]).buffer;
+
+    const requester = vi.fn(async (opts: HttpRequestOptions) => {
+      calls.push(opts);
+      if (opts.url.endsWith("/me/drive/items/item-no-url")) {
+        return makeRes(200, { id: "item-no-url", name: "note.md" });
+      }
+      if (opts.url.endsWith("/me/drive/items/item-no-url/content")) {
+        return makeRes(200, payload);
+      }
+      return makeRes(404);
+    });
+
+    const auth = new OneDriveAuthManager({
+      auth: {
+        accessToken: "valid-token",
+        refreshToken: "ref",
+        expiresAt: Date.now() + 3600_000,
+        accountName: "U",
+        accountEmail: "u@example.com",
+      },
+      clientId: "cid",
+      tenant: "common",
+      onAuthChange: async () => {},
+      requester,
+    });
+
+    const client = new OneDriveClient(auth, requester);
+    const buf = await client.downloadFile({
+      path: "note.md",
+      id: "item-no-url",
+      eTag: "e1",
+      mtime: 1000,
+      size: 3,
+      quickXorHash: "h1",
+    });
+
+    expect(new Uint8Array(buf)).toEqual(new Uint8Array([9, 8, 7]));
+    expect(calls[0].url).not.toContain("$select");
+    expect(calls[1].url).toContain("/content");
+  });
 });

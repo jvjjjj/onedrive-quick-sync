@@ -195,17 +195,26 @@ export default class OneDriveSyncPlugin extends Plugin {
 
     this.isSyncing = true;
     this.setStatusBarText("OneDrive: 同步中...");
+    const progressNotice = Platform.isMobile
+      ? new Notice("OneDrive 正在扫描文件...", 0)
+      : null;
 
     try {
       const plan = await this.syncEngine.planSync(direction, (p) => {
         if (p.currentPath) {
           this.setStatusBarText(`OneDrive: ${p.currentPath}`);
+          progressNotice?.setMessage(`OneDrive: ${p.currentPath}`);
         }
       });
 
       const report = await this.syncEngine.executePlan(plan, (p) => {
         if (p.phase === "executing") {
           this.setStatusBarText(`OneDrive: ${p.completed}/${p.total}`);
+          if (p.completed === 1 || p.completed % 5 === 0 || p.completed === p.total) {
+            progressNotice?.setMessage(
+              `OneDrive 同步中 (${p.completed}/${p.total}): ${p.currentPath ?? ""}`
+            );
+          }
         }
       });
 
@@ -226,6 +235,7 @@ export default class OneDriveSyncPlugin extends Plugin {
       this.setStatusBarText("OneDrive: 同步失败");
       new Notice(`OneDrive 同步失败: ${msg}`, 8000);
     } finally {
+      progressNotice?.hide();
       this.isSyncing = false;
     }
   }

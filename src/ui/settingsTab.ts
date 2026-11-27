@@ -95,7 +95,7 @@ export class OneDriveSyncSettingTab extends PluginSettingTab {
 
     new Setting(containerEl)
       .setName("Client ID（应用程序客户端 ID）")
-      .setDesc("您自己在 Azure 注册的公开客户端应用 ID。")
+      .setDesc("可使用自己注册的 Azure 应用 ID，或直接点击右侧按钮使用免注册公共 Client ID。")
       .addText((text) =>
         text
           .setPlaceholder("xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx")
@@ -108,6 +108,18 @@ export class OneDriveSyncSettingTab extends PluginSettingTab {
             );
             await this.plugin.savePluginData();
           })
+      )
+      .addButton((btn) =>
+        btn.setButtonText("使用免 Azure 公共 ID").onClick(async () => {
+          settings.clientId = "d50ca740-c83f-4d1b-b616-12c519384f0c";
+          this.plugin.authManager.updateConfig(
+            settings.clientId,
+            settings.tenant
+          );
+          await this.plugin.savePluginData();
+          new Notice("已填入公共 Client ID，请点击上方「登录 OneDrive」授权。");
+          this.display();
+        })
       );
 
     new Setting(containerEl)
