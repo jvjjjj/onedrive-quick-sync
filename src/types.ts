@@ -1,3 +1,5 @@
+import type { SyncErrorCode } from "./utils/errors";
+
 export type TenantType = "common" | "consumers" | "organizations";
 
 export type ConflictStrategy =
@@ -130,6 +132,10 @@ export interface SyncPlan {
 }
 
 export interface SyncErrorItem {
+  code: SyncErrorCode;
+  httpStatus?: number;
+  graphCode?: string;
+  hint: string;
   path: string;
   action: SyncActionType;
   message: string;
@@ -150,8 +156,16 @@ export interface SyncReport {
 }
 
 export interface SyncProgress {
-  phase: "scanning" | "executing" | "done";
+  phase: "scanning-local" | "scanning-remote" | "planning" | "executing" | "done";
+  actionType?: SyncActionType;
   completed: number;
   total: number;
+  downloadedCount?: number;
+  uploadedCount?: number;
+  failedCount?: number;
+  transferredBytes?: number;
+  totalBytes?: number;
   currentPath?: string;
+  detailText?: string;
+  latestError?: SyncErrorItem;
 }

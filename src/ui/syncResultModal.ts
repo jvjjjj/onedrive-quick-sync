@@ -1,5 +1,11 @@
-import { App, Modal } from "obsidian";
-import type { SyncActionType, SyncPlan, SyncReport } from "../types";
+import { App, Modal, Notice, Platform, Setting } from "obsidian";
+import type {
+  SyncActionType,
+  SyncErrorItem,
+  SyncPlan,
+  SyncReport,
+} from "../types";
+import { formatDiagnosticReport, type SyncErrorCode } from "../utils/errors";
 
 function actionLabel(type: SyncActionType): { text: string; cls: string } {
   switch (type) {
@@ -38,7 +44,7 @@ export class SyncPreviewModal extends Modal {
   onOpen(): void {
     const { contentEl } = this;
     contentEl.empty();
-    contentEl.createEl("h3", { text: "同步变更预览 (Dry Run)" });
+    new Setting(contentEl).setName("同步变更预览 (Dry Run)").setHeading();
 
     const c = this.plan.counts;
     const grid = contentEl.createDiv({ cls: "ods-summary-grid" });
@@ -110,10 +116,19 @@ export class SyncPreviewModal extends Modal {
 
 export class SyncResultModal extends Modal {
   private report: SyncReport;
+  private meta: { version: string; remoteFolderPath: string };
 
-  constructor(app: App, report: SyncReport) {
+  constructor(
+    app: App,
+    report: SyncReport,
+    meta?: { version?: string; remoteFolderPath?: string }
+  ) {
     super(app);
     this.report = report;
+    this.meta = {
+      version: meta?.version ?? "1.0.2",
+      remoteFolderPath: meta?.remoteFolderPath ?? "/",
+    };
   }
 
   onOpen(): void {
@@ -124,12 +139,13 @@ export class SyncResultModal extends Modal {
       1000
     ).toFixed(1);
 
-    contentEl.createEl("h3", {
-      text:
+    new Setting(contentEl)
+      .setName(
         this.report.errors.length === 0
           ? "OneDrive 同步完成"
-          : "OneDrive 同步完成（部分失败）",
-    });
+          : "OneDrive 同步完成（部分失败）"
+      )
+      .setHeading();
 
     contentEl.createDiv({
       cls: "ods-status-card-sub",
@@ -145,16 +161,67 @@ export class SyncResultModal extends Modal {
     this.addCell(grid, "无变更跳过", this.report.skippedUnchanged);
 
     if (this.report.errors.length > 0) {
+      const grouped = new Map<
+        SyncErrorCode,
+        { count: number; hint: string; sample: SyncErrorItem }
+      >();
+      for (const e of this.report.errors) {
+        const cur = grouped.get(e.code);
+        if (cur) {
+          cur.count++;
+        } else {
+          grouped.set(e.code, { count: 1, hint: e.hint, sample: e });
+        }
+      }
+
+      const groupBox = contentEl.createDiv({ cls: "ods-error-group" });
+      groupBox.createEl("strong", { text: "错误码汇总与排查建议：" });
+      for (const [code, info] of grouped.entries()) {
+        const item = groupBox.createDiv({ cls: "ods-error-group-item" });
+        item.createSpan({ text: `[${code}] × ${info.count}`, cls: "ods-error-code" });
+        item.createDiv({ text: info.hint, cls: "ods-error-hint" });
+      }
+
       const errBox = contentEl.createDiv({ cls: "ods-error-box" });
       errBox.createEl("strong", {
-        text: `错误详情 (${this.report.errors.length} 项):`,
+        text: `错误明细 (${this.report.errors.length} 项):`,
       });
-      for (const e of this.report.errors) {
-        errBox.createDiv({ text: `• ${e.path}: ${e.message}` });
+      for (const e of this.report.errors.slice(0, 100)) {
+        const line = errBox.createDiv({ cls: "ods-error-line" });
+        const statusTag = e.httpStatus ? ` HTTP ${e.httpStatus}` : "";
+        line.createSpan({
+          text: `[${e.code}${statusTag}]`,
+          cls: "ods-error-code",
+        });
+        line.createSpan({ text: ` ${e.path}: ${e.message}` });
+      }
+      if (this.report.errors.length > 100) {
+        errBox.createDiv({
+          cls: "ods-status-card-sub",
+          text: `... 另有 ${this.report.errors.length - 100} 条错误，可点击下方「复制诊断日志」查看`,
+        });
       }
     }
 
     const btnRow = contentEl.createDiv({ cls: "ods-btn-row" });
+    if (this.report.errors.length > 0) {
+      const copyBtn = btnRow.createEl("button", { text: "复制诊断日志" });
+      copyBtn.addEventListener("click", () => {
+        const logText = formatDiagnosticReport(this.report, {
+          version: this.meta.version,
+          platform: Platform.isMobile ? "mobile" : "desktop",
+          remoteFolderPath: this.meta.remoteFolderPath,
+        });
+        if (navigator.clipboard?.writeText) {
+          void navigator.clipboard.writeText(logText).then(() => {
+            new Notice("已复制诊断日志到剪贴板");
+          });
+        } else {
+          new Notice("当前设备不支持剪贴板写入");
+        }
+      });
+    }
+
     const okBtn = btnRow.createEl("button", { text: "确定", cls: "mod-cta" });
     okBtn.addEventListener("click", () => this.close());
   }

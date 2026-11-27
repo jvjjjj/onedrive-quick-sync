@@ -2,6 +2,7 @@ import { requestUrl } from "obsidian";
 import { GRAPH_BASE_URL, OAUTH_SCOPES } from "../constants";
 import type { AuthState, TenantType } from "../types";
 import { sleep } from "../utils/concurrency";
+import { SyncError } from "../utils/errors";
 
 export interface HttpRequestOptions {
   url: string;
@@ -120,7 +121,10 @@ export class OneDriveAuthManager {
   ): Promise<DeviceCodeResponse> {
     const cleanId = clientId.trim();
     if (!cleanId) {
-      throw new Error("请先填写 Azure 应用的 Client ID。");
+      throw new SyncError({
+        code: "E_AUTH_MISSING_CLIENT_ID",
+        message: "请先填写 Azure 应用的 Client ID。",
+      });
     }
 
     const url = `https://login.microsoftonline.com/${tenant}/oauth2/v2.0/devicecode`;
@@ -137,7 +141,12 @@ export class OneDriveAuthManager {
     const data = parseJsonSafe<DeviceCodeResponse & { error?: string; error_description?: string }>(res);
     if (res.status < 200 || res.status >= 300 || !data?.device_code) {
       const detail = data?.error_description || data?.error || `HTTP ${res.status}`;
-      throw new Error(`获取设备登录码失败: ${detail}`);
+      throw new SyncError({
+        code: "E_AUTH_DEVICE_CODE",
+        httpStatus: res.status,
+        graphCode: data?.error,
+        message: `获取设备登录码失败: ${detail}`,
+      });
     }
 
     return data;
@@ -209,22 +218,43 @@ export class OneDriveAuthManager {
         continue;
       }
       if (err === "expired_token") {
-        throw new Error("设备登录码已过期，请重新发起登录。");
+        throw new SyncError({
+          code: "E_AUTH_EXPIRED",
+          httpStatus: res.status,
+          graphCode: err,
+          message: "设备登录码已过期，请重新发起登录。",
+        });
       }
       if (err === "authorization_declined") {
-        throw new Error("您已拒绝授权。");
+        throw new SyncError({
+          code: "E_AUTH_DEVICE_CODE",
+          httpStatus: res.status,
+          graphCode: err,
+          message: "您已拒绝授权。",
+        });
       }
 
       const detail = data?.error_description || err || `HTTP ${res.status}`;
-      throw new Error(`登录轮询失败: ${detail}`);
+      throw new SyncError({
+        code: "E_AUTH_DEVICE_CODE",
+        httpStatus: res.status,
+        graphCode: err,
+        message: `登录轮询失败: ${detail}`,
+      });
     }
 
-    throw new Error("设备登录已超时，请重试。");
+    throw new SyncError({
+      code: "E_AUTH_EXPIRED",
+      message: "设备登录已超时，请重试。",
+    });
   }
 
   public async getValidAccessToken(): Promise<string> {
     if (!this.auth) {
-      throw new Error("尚未登录 OneDrive，请先在插件设置中登录。");
+      throw new SyncError({
+        code: "E_AUTH_NOT_SIGNED_IN",
+        message: "尚未登录 OneDrive，请先在插件设置中登录。",
+      });
     }
 
     // Refresh 2 minutes before expiry
@@ -246,10 +276,16 @@ export class OneDriveAuthManager {
 
     this.refreshPromise = (async () => {
       if (!this.auth?.refreshToken) {
-        throw new Error("缺少 refresh_token，请重新登录 OneDrive。");
+        throw new SyncError({
+          code: "E_AUTH_EXPIRED",
+          message: "缺少 refresh_token，请重新登录 OneDrive。",
+        });
       }
       if (!this.clientId) {
-        throw new Error("缺少 Client ID，无法刷新令牌。");
+        throw new SyncError({
+          code: "E_AUTH_MISSING_CLIENT_ID",
+          message: "缺少 Client ID，无法刷新令牌。",
+        });
       }
 
       const tokenUrl = `https://login.microsoftonline.com/${this.tenant}/oauth2/v2.0/token`;
@@ -268,7 +304,12 @@ export class OneDriveAuthManager {
       const data = parseJsonSafe<TokenResponse>(res);
       if (res.status < 200 || res.status >= 300 || !data?.access_token) {
         const detail = data?.error_description || data?.error || `HTTP ${res.status}`;
-        throw new Error(`刷新 OneDrive 登录状态失败，请重新登录: ${detail}`);
+        throw new SyncError({
+          code: "E_AUTH_REFRESH_FAILED",
+          httpStatus: res.status,
+          graphCode: data?.error,
+          message: `刷新 OneDrive 登录状态失败，请重新登录: ${detail}`,
+        });
       }
 
       const updated: AuthState = {

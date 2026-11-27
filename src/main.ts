@@ -3,15 +3,18 @@ import { DEFAULT_PLUGIN_DATA, DEFAULT_SETTINGS } from "./constants";
 import { OneDriveAuthManager } from "./onedrive/auth";
 import { OneDriveClient } from "./onedrive/client";
 import { SyncEngine } from "./sync/engine";
-import type { PluginData, SyncDirection } from "./types";
+import type { PluginData, SyncDirection, SyncReport } from "./types";
 import { OneDriveSyncSettingTab } from "./ui/settingsTab";
+import { SyncProgressModal } from "./ui/syncProgressModal";
 import { SyncPreviewModal, SyncResultModal } from "./ui/syncResultModal";
+import { classifyError, formatBytes } from "./utils/errors";
 
 export default class OneDriveSyncPlugin extends Plugin {
   public data: PluginData = structuredClone(DEFAULT_PLUGIN_DATA);
   public authManager!: OneDriveAuthManager;
   public client!: OneDriveClient;
   public syncEngine!: SyncEngine;
+  public lastReport: SyncReport | null = null;
 
   private isSyncing = false;
   private statusBarEl: HTMLElement | null = null;
@@ -163,8 +166,17 @@ export default class OneDriveSyncPlugin extends Plugin {
 
     this.isSyncing = true;
     this.setStatusBarText("OneDrive: 扫描中...");
+    const scanNotice = Platform.isMobile
+      ? new Notice("OneDrive 正在扫描云端目录...", 0)
+      : null;
     try {
-      const plan = await this.syncEngine.planSync(direction);
+      const plan = await this.syncEngine.planSync(direction, (p) => {
+        if (p.detailText) {
+          this.setStatusBarText(`OneDrive: ${p.detailText}`);
+          scanNotice?.setMessage(p.detailText);
+        }
+      });
+      scanNotice?.hide();
       new SyncPreviewModal(this.app, {
         plan,
         onConfirm: () => {
@@ -172,8 +184,12 @@ export default class OneDriveSyncPlugin extends Plugin {
         },
       }).open();
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      new Notice(`预览同步失败: ${msg}`);
+      scanNotice?.hide();
+      const classified = classifyError(err);
+      new Notice(
+        `[${classified.code}] 预览失败: ${classified.message}\n提示: ${classified.hint}`,
+        10000
+      );
     } finally {
       this.isSyncing = false;
       this.setStatusBarText("OneDrive: 就绪");
@@ -189,53 +205,137 @@ export default class OneDriveSyncPlugin extends Plugin {
       return;
     }
     if (!this.authManager.isSignedIn()) {
-      new Notice("尚未登录 OneDrive，请先前往设置完成授权。");
+      new Notice("[E_AUTH_NOT_SIGNED_IN] 尚未登录 OneDrive，请先前往设置完成授权。");
       return;
     }
 
+    const startedAt = Date.now();
     this.isSyncing = true;
     this.setStatusBarText("OneDrive: 同步中...");
-    const progressNotice = Platform.isMobile
-      ? new Notice("OneDrive 正在扫描文件...", 0)
-      : null;
+
+    let progressModal: SyncProgressModal | null = null;
+    let progressNotice: Notice | null = null;
+    let lastNoticeAt = 0;
+
+    const ensureBackgroundNotice = () => {
+      if (!progressNotice && (Platform.isMobile || !progressModal)) {
+        progressNotice = new Notice("OneDrive 正在同步...", 0);
+      }
+    };
+
+    if (opts?.showResultModal) {
+      progressModal = new SyncProgressModal(this.app, {
+        onBackground: () => {
+          progressModal = null;
+          ensureBackgroundNotice();
+        },
+      });
+      progressModal.open();
+    } else if (Platform.isMobile) {
+      ensureBackgroundNotice();
+    }
+
+    this.client.setRetryListener((info) => {
+      progressModal?.showRetry(info);
+      const now = Date.now();
+      if (progressNotice && now - lastNoticeAt >= 400) {
+        lastNoticeAt = now;
+        const codeLabel = info.status === 429 ? "HTTP 429 限流" : info.status > 0 ? `HTTP ${info.status}` : "网络波动";
+        progressNotice.setMessage(
+          `OneDrive ${codeLabel}，${info.waitSec}s 后第 ${info.attempt}/${info.maxRetries} 次重试...`
+        );
+      }
+    });
 
     try {
       const plan = await this.syncEngine.planSync(direction, (p) => {
-        if (p.currentPath) {
-          this.setStatusBarText(`OneDrive: ${p.currentPath}`);
-          progressNotice?.setMessage(`OneDrive: ${p.currentPath}`);
+        progressModal?.updateProgress(p);
+        if (p.detailText) {
+          this.setStatusBarText(`OneDrive: ${p.detailText}`);
+        }
+        const now = Date.now();
+        if (progressNotice && now - lastNoticeAt >= 400) {
+          lastNoticeAt = now;
+          progressNotice.setMessage(p.detailText || "OneDrive 正在扫描...");
         }
       });
 
       const report = await this.syncEngine.executePlan(plan, (p) => {
+        progressModal?.updateProgress(p);
         if (p.phase === "executing") {
-          this.setStatusBarText(`OneDrive: ${p.completed}/${p.total}`);
-          if (p.completed === 1 || p.completed % 5 === 0 || p.completed === p.total) {
-            progressNotice?.setMessage(
-              `OneDrive 同步中 (${p.completed}/${p.total}): ${p.currentPath ?? ""}`
+          this.setStatusBarText(
+            `OneDrive: ${p.completed}/${p.total} (↓${p.downloadedCount ?? 0} ↑${p.uploadedCount ?? 0} 错${p.failedCount ?? 0})`
+          );
+          const now = Date.now();
+          if (
+            progressNotice &&
+            (now - lastNoticeAt >= 400 || p.completed === p.total)
+          ) {
+            lastNoticeAt = now;
+            const sizePart =
+              p.totalBytes && p.totalBytes > 0
+                ? ` · ${formatBytes(p.transferredBytes ?? 0)}/${formatBytes(p.totalBytes)}`
+                : "";
+            progressNotice.setMessage(
+              `OneDrive (${p.completed}/${p.total}${sizePart}) ↓${p.downloadedCount ?? 0} ↑${p.uploadedCount ?? 0} 错${p.failedCount ?? 0}\n${p.currentPath ?? ""}`
             );
           }
         }
       });
 
-      const summary = `↑${report.uploaded} ↓${report.downloaded} 删${report.deletedLocal + report.deletedRemote} 冲突${report.conflictsResolved}`;
+      this.lastReport = report;
+      const summary = `↑${report.uploaded} ↓${report.downloaded} 删${report.deletedLocal + report.deletedRemote} 冲突${report.conflictsResolved}${report.errors.length > 0 ? ` 错${report.errors.length}` : ""}`;
       this.data.lastSyncTime = report.finishedAt;
       this.data.lastSyncSummary = summary;
       await this.savePluginData();
 
       this.setStatusBarText(`OneDrive: ${summary}`);
+      progressModal?.close();
+      progressModal = null;
 
       if (opts?.showResultModal || report.errors.length > 0) {
-        new SyncResultModal(this.app, report).open();
+        new SyncResultModal(this.app, report, {
+          version: this.manifest.version,
+          remoteFolderPath: this.data.settings.remoteFolderPath,
+        }).open();
       } else if (this.data.settings.showNotifications) {
         new Notice(`OneDrive 同步完成 (${summary})`);
       }
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      this.setStatusBarText("OneDrive: 同步失败");
-      new Notice(`OneDrive 同步失败: ${msg}`, 8000);
+      const classified = classifyError(err);
+      this.lastReport = {
+        direction,
+        startedAt,
+        finishedAt: Date.now(),
+        uploaded: 0,
+        downloaded: 0,
+        deletedLocal: 0,
+        deletedRemote: 0,
+        conflictsResolved: 0,
+        skippedUnchanged: 0,
+        skippedOther: 0,
+        errors: [
+          {
+            code: classified.code,
+            httpStatus: classified.httpStatus,
+            graphCode: classified.graphCode,
+            hint: classified.hint,
+            path: "(同步流程)",
+            action: "download",
+            message: classified.message,
+          },
+        ],
+      };
+      progressModal?.close();
+      progressModal = null;
+      this.setStatusBarText(`OneDrive: 失败 [${classified.code}]`);
+      new Notice(
+        `[${classified.code}] 同步失败: ${classified.message}\n提示: ${classified.hint}`,
+        10000
+      );
     } finally {
-      progressNotice?.hide();
+      this.client.setRetryListener(null);
+      (progressNotice as Notice | null)?.hide();
       this.isSyncing = false;
     }
   }

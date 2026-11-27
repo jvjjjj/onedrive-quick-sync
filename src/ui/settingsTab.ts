@@ -3,6 +3,7 @@ import type OneDriveSyncPlugin from "../main";
 import type { ConflictStrategy, TenantType } from "../types";
 import { DeviceAuthModal } from "./deviceAuthModal";
 import { FolderPickerModal } from "./folderPickerModal";
+import { SyncResultModal } from "./syncResultModal";
 
 export class OneDriveSyncSettingTab extends PluginSettingTab {
   private plugin: OneDriveSyncPlugin;
@@ -325,5 +326,20 @@ export class OneDriveSyncSettingTab extends PluginSettingTab {
       await this.plugin.savePluginData();
       new Notice("已清空本地同步快照缓存。下次同步将重新比对所有文件哈希。");
     });
+
+    if (this.plugin.lastReport) {
+      const reportRow = containerEl.createDiv({ cls: "ods-btn-row" });
+      const viewReportBtn = reportRow.createEl("button", {
+        text: "查看上次同步报告 / 错误详情",
+      });
+      viewReportBtn.addEventListener("click", () => {
+        if (this.plugin.lastReport) {
+          new SyncResultModal(this.app, this.plugin.lastReport, {
+            version: this.plugin.manifest.version,
+            remoteFolderPath: this.plugin.data.settings.remoteFolderPath,
+          }).open();
+        }
+      });
+    }
   }
 }

@@ -6,6 +6,12 @@ import {
 import type { DriveItem, RemoteFileMeta } from "../types";
 import { runWithConcurrency, sleep } from "../utils/concurrency";
 import {
+  classifyError,
+  type HttpErrorContext,
+  httpStatusToErrorCode,
+  SyncError,
+} from "../utils/errors";
+import {
   encodeGraphPath,
   normalizeRemoteRoot,
   normalizeVaultPath,
@@ -74,13 +80,31 @@ function parseJsonBody<T>(res: HttpResponse): T | null {
   return null;
 }
 
+export interface RetryEvent {
+  status: number;
+  attempt: number;
+  maxRetries: number;
+  waitSec: number;
+}
+
+export interface ScanProgressInfo {
+  foldersScanned: number;
+  filesFound: number;
+  currentFolder: string;
+}
+
 export class OneDriveClient {
   private authManager: OneDriveAuthManager;
   private requester: HttpRequester;
+  private retryListener: ((info: RetryEvent) => void) | null = null;
 
   constructor(authManager: OneDriveAuthManager, requester?: HttpRequester) {
     this.authManager = authManager;
     this.requester = requester ?? defaultHttpRequester;
+  }
+
+  public setRetryListener(listener: ((info: RetryEvent) => void) | null): void {
+    this.retryListener = listener;
   }
 
   private async requestWithRetry(
@@ -89,6 +113,7 @@ export class OneDriveClient {
     maxRetries = 4
   ): Promise<HttpResponse> {
     let refreshedOn401 = false;
+    let lastStatus = 0;
 
     for (let attempt = 0; attempt <= maxRetries; attempt++) {
       const headers: Record<string, string> = { ...(options.headers ?? {}) };
@@ -99,14 +124,33 @@ export class OneDriveClient {
         headers["Authorization"] = `Bearer ${token}`;
       }
 
-      const res = await withTimeout(
-        this.requester({
-          ...options,
-          headers,
-        }),
-        REQUEST_TIMEOUT_MS,
-        options.method ?? "GET"
-      );
+      let res: HttpResponse;
+      try {
+        res = await withTimeout(
+          this.requester({
+            ...options,
+            headers,
+          }),
+          REQUEST_TIMEOUT_MS,
+          options.method ?? "GET"
+        );
+      } catch (err) {
+        const classified = classifyError(err, "E_NET_REQUEST_FAILED");
+        if (attempt < maxRetries) {
+          const waitMs = Math.min(15_000, 1000 * Math.pow(2, attempt));
+          this.retryListener?.({
+            status: 0,
+            attempt: attempt + 1,
+            maxRetries,
+            waitSec: Math.ceil(waitMs / 1000),
+          });
+          await sleep(waitMs);
+          continue;
+        }
+        throw classified;
+      }
+
+      lastStatus = res.status;
 
       if (res.status === 401 && useAuth && !refreshedOn401) {
         refreshedOn401 = true;
@@ -127,6 +171,12 @@ export class OneDriveClient {
           Number.isFinite(retryAfterSec) && retryAfterSec > 0
             ? retryAfterSec * 1000
             : Math.min(30_000, 1000 * Math.pow(2, attempt));
+        this.retryListener?.({
+          status: res.status,
+          attempt: attempt + 1,
+          maxRetries,
+          waitSec: Math.ceil(waitMs / 1000),
+        });
         await sleep(waitMs);
         continue;
       }
@@ -134,14 +184,28 @@ export class OneDriveClient {
       return res;
     }
 
-    throw new Error("请求 OneDrive 超过最大重试次数。");
+    throw new SyncError({
+      code: lastStatus === 429 ? "E_API_RATE_LIMIT" : "E_API_SERVER",
+      httpStatus: lastStatus || undefined,
+      message: `请求 OneDrive 超过最大重试次数 (HTTP ${lastStatus})。`,
+    });
   }
 
-  private assertOk(res: HttpResponse, context: string): void {
+  private assertOk(
+    res: HttpResponse,
+    context: string,
+    errContext: HttpErrorContext = "api"
+  ): void {
     if (res.status >= 200 && res.status < 300) return;
     const errBody = parseJsonBody<{ error?: { code?: string; message?: string } }>(res);
+    const graphCode = errBody?.error?.code;
     const msg = errBody?.error?.message || res.text || `HTTP ${res.status}`;
-    throw new Error(`${context} (${res.status}): ${msg}`);
+    throw new SyncError({
+      code: httpStatusToErrorCode(res.status, errContext),
+      httpStatus: res.status,
+      graphCode,
+      message: `${context} (HTTP ${res.status}): ${msg}`,
+    });
   }
 
   public async getFolderByPath(remotePath: string): Promise<DriveItem | null> {
@@ -248,7 +312,8 @@ export class OneDriveClient {
 
   public async listAllFilesRecursive(
     remoteRootPath: string,
-    concurrency = 3
+    concurrency = 3,
+    onScanProgress?: (info: ScanProgressInfo) => void
   ): Promise<RemoteFileMeta[]> {
     const cleanRoot = normalizeRemoteRoot(remoteRootPath);
     const rootItem = await this.getFolderByPath(cleanRoot);
@@ -257,6 +322,7 @@ export class OneDriveClient {
     }
 
     const files: RemoteFileMeta[] = [];
+    let foldersScanned = 0;
     let queue: Array<{ folderId: string; prefix: string }> = [
       { folderId: rootItem.id, prefix: "" },
     ];
@@ -295,6 +361,13 @@ export class OneDriveClient {
 
           nextUrl = data?.["@odata.nextLink"];
         }
+
+        foldersScanned++;
+        onScanProgress?.({
+          foldersScanned,
+          filesFound: files.length,
+          currentFolder: prefix || "/",
+        });
       });
     }
 
@@ -327,7 +400,7 @@ export class OneDriveClient {
         { url: downloadUrl, method: "GET" },
         false
       );
-      this.assertOk(res, `下载文件 "${item.path}" 失败`);
+      this.assertOk(res, `下载文件 "${item.path}" 失败`, "download");
       return res.arrayBuffer;
     }
 
@@ -339,7 +412,7 @@ export class OneDriveClient {
       },
       true
     );
-    this.assertOk(contentRes, `下载文件 "${item.path}" 失败`);
+    this.assertOk(contentRes, `下载文件 "${item.path}" 失败`, "download");
     return contentRes.arrayBuffer;
   }
 
@@ -363,9 +436,14 @@ export class OneDriveClient {
         },
         true
       );
-      this.assertOk(res, `上传文件 "${remoteFullPath}" 失败`);
+      this.assertOk(res, `上传文件 "${remoteFullPath}" 失败`, "upload");
       const item = parseJsonBody<DriveItem>(res);
-      if (!item) throw new Error(`上传 "${remoteFullPath}" 返回空响应。`);
+      if (!item) {
+        throw new SyncError({
+          code: "E_API_BAD_RESPONSE",
+          message: `上传 "${remoteFullPath}" 返回空响应。`,
+        });
+      }
       return item;
     }
 
@@ -384,11 +462,14 @@ export class OneDriveClient {
       },
       true
     );
-    this.assertOk(sessionRes, `创建大文件上传会话 "${remoteFullPath}" 失败`);
+    this.assertOk(sessionRes, `创建大文件上传会话 "${remoteFullPath}" 失败`, "upload");
     const session = parseJsonBody<UploadSessionResponse>(sessionRes);
     const uploadUrl = session?.uploadUrl;
     if (!uploadUrl) {
-      throw new Error(`创建上传会话 "${remoteFullPath}" 未返回 uploadUrl。`);
+      throw new SyncError({
+        code: "E_UL_SESSION_FAILED",
+        message: `创建上传会话 "${remoteFullPath}" 未返回 uploadUrl。`,
+      });
     }
 
     const total = data.byteLength;
@@ -412,7 +493,7 @@ export class OneDriveClient {
         },
         false
       );
-      this.assertOk(chunkRes, `分片上传 "${remoteFullPath}" (${contentRange}) 失败`);
+      this.assertOk(chunkRes, `分片上传 "${remoteFullPath}" (${contentRange}) 失败`, "upload");
 
       if (chunkRes.status === 200 || chunkRes.status === 201) {
         finalItem = parseJsonBody<DriveItem>(chunkRes);
@@ -422,7 +503,10 @@ export class OneDriveClient {
     }
 
     if (!finalItem) {
-      throw new Error(`分片上传 "${remoteFullPath}" 完成但未返回文件元数据。`);
+      throw new SyncError({
+        code: "E_UL_SESSION_FAILED",
+        message: `分片上传 "${remoteFullPath}" 完成但未返回文件元数据。`,
+      });
     }
     return finalItem;
   }
@@ -431,6 +515,6 @@ export class OneDriveClient {
     const url = `${GRAPH_BASE_URL}/me/drive/items/${itemId}`;
     const res = await this.requestWithRetry({ url, method: "DELETE" }, true);
     if (res.status === 404) return; // Already deleted
-    this.assertOk(res, `删除云端文件 (${itemId}) 失败`);
+    this.assertOk(res, `删除云端文件 (${itemId}) 失败`, "delete");
   }
 }

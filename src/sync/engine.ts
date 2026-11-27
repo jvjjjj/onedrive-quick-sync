@@ -14,6 +14,7 @@ import type {
   SyncReport,
 } from "../types";
 import { runWithConcurrency } from "../utils/concurrency";
+import { classifyError, SyncError } from "../utils/errors";
 import {
   getParentDir,
   joinRemotePath,
@@ -149,14 +150,21 @@ export class SyncEngine {
     return results;
   }
 
-  public async scanRemoteFiles(): Promise<RemoteFileMeta[]> {
+  public async scanRemoteFiles(
+    onScanProgress?: (info: {
+      foldersScanned: number;
+      filesFound: number;
+      currentFolder: string;
+    }) => void
+  ): Promise<RemoteFileMeta[]> {
     const settings = this.getSettings();
     const configDir = this.vault.configDir || ".obsidian";
     const remoteRoot = normalizeRemoteRoot(settings.remoteFolderPath);
 
     const rawRemotes = await this.client.listAllFilesRecursive(
       remoteRoot,
-      Math.max(1, settings.concurrency || 3)
+      Math.max(1, settings.concurrency || 3),
+      onScanProgress
     );
 
     return rawRemotes.filter(
@@ -175,14 +183,32 @@ export class SyncEngine {
     onProgress?: (p: SyncProgress) => void
   ): Promise<SyncPlan> {
     const settings = this.getSettings();
-    onProgress?.({ phase: "scanning", completed: 0, total: 2, currentPath: "扫描本地与云端文件..." });
+    onProgress?.({
+      phase: "scanning-local",
+      completed: 0,
+      total: 2,
+      detailText: "正在扫描本地与云端文件...",
+    });
 
     const [locals, remotes] = await Promise.all([
       this.scanLocalFiles(),
-      this.scanRemoteFiles(),
+      this.scanRemoteFiles((info) => {
+        onProgress?.({
+          phase: "scanning-remote",
+          completed: 1,
+          total: 2,
+          currentPath: info.currentFolder,
+          detailText: `正在扫描云端目录 (已扫 ${info.foldersScanned} 个文件夹，发现 ${info.filesFound} 个文件)`,
+        });
+      }),
     ]);
 
-    onProgress?.({ phase: "scanning", completed: 2, total: 2 });
+    onProgress?.({
+      phase: "planning",
+      completed: 2,
+      total: 2,
+      detailText: `扫描完成（本地 ${locals.length} / 云端 ${remotes.length}），正在比对差异...`,
+    });
 
     return buildSyncPlan({
       locals,
@@ -303,12 +329,61 @@ export class SyncEngine {
     }
 
     let completed = 0;
+    let transferredBytes = 0;
     const total = executableActions.length;
+    const totalBytes = executableActions.reduce((acc, a) => {
+      if (a.type === "upload") return acc + (a.local?.size ?? 0);
+      if (a.type === "download") return acc + (a.remote?.size ?? 0);
+      if (a.type === "conflict-keep-both") {
+        return acc + (a.local?.size ?? 0) + (a.remote?.size ?? 0);
+      }
+      return acc;
+    }, 0);
+
+    const actionVerb = (a: SyncAction): string => {
+      switch (a.type) {
+        case "download":
+          return "正在下载";
+        case "upload":
+          return "正在上传";
+        case "delete-local":
+          return "正在删除本地";
+        case "delete-remote":
+          return "正在删除云端";
+        case "conflict-keep-both":
+          return "正在处理冲突";
+        default:
+          return "正在处理";
+      }
+    };
 
     const executeOne = async (action: SyncAction): Promise<void> => {
+      let latestError: SyncErrorItem | undefined;
+      onProgress?.({
+        phase: "executing",
+        actionType: action.type,
+        completed,
+        total,
+        downloadedCount: report.downloaded,
+        uploadedCount: report.uploaded,
+        failedCount: report.errors.length,
+        transferredBytes,
+        totalBytes,
+        currentPath: action.path,
+        detailText: `${actionVerb(action)}: ${action.path}`,
+      });
+
       try {
         if (action.type === "upload" && action.local) {
-          const buf = await this.vault.adapter.readBinary(action.path);
+          let buf: ArrayBuffer;
+          try {
+            buf = await this.vault.adapter.readBinary(action.path);
+          } catch (readErr) {
+            throw new SyncError({
+              code: "E_FS_READ_FAILED",
+              message: `读取本地文件失败: ${readErr instanceof Error ? readErr.message : String(readErr)}`,
+            });
+          }
           const hash = computeQuickXorHash(new Uint8Array(buf));
           const remoteFullPath = joinRemotePath(remoteRoot, action.path);
           const remoteItem = await this.client.uploadFile(remoteFullPath, buf);
@@ -321,11 +396,19 @@ export class SyncEngine {
             hash,
             remoteItem
           );
+          transferredBytes += buf.byteLength;
           report.uploaded++;
         } else if (action.type === "download" && action.remote) {
           const buf = await this.client.downloadFile(action.remote);
-          await this.ensureLocalParentDirs(action.path);
-          await this.vault.adapter.writeBinary(action.path, buf);
+          try {
+            await this.ensureLocalParentDirs(action.path);
+            await this.vault.adapter.writeBinary(action.path, buf);
+          } catch (writeErr) {
+            throw new SyncError({
+              code: "E_FS_WRITE_FAILED",
+              message: `写入本地文件失败: ${writeErr instanceof Error ? writeErr.message : String(writeErr)}`,
+            });
+          }
           const stat = await this.vault.adapter.stat(action.path);
           const hash =
             action.remote.quickXorHash ||
@@ -341,9 +424,17 @@ export class SyncEngine {
             remoteMtime: action.remote.mtime,
             remoteSize: action.remote.size,
           };
+          transferredBytes += buf.byteLength;
           report.downloaded++;
         } else if (action.type === "delete-local") {
-          await this.deleteLocalFile(action.path);
+          try {
+            await this.deleteLocalFile(action.path);
+          } catch (delErr) {
+            throw new SyncError({
+              code: "E_FS_DELETE_FAILED",
+              message: `删除本地文件失败: ${delErr instanceof Error ? delErr.message : String(delErr)}`,
+            });
+          }
           delete nextSnapshot[action.path.toLowerCase()];
           report.deletedLocal++;
         } else if (action.type === "delete-remote" && action.remote) {
@@ -356,22 +447,26 @@ export class SyncEngine {
           action.remote &&
           action.conflictPath
         ) {
-          // 1. Download remote bytes and save locally as conflictPath
           const remoteBuf = await this.client.downloadFile(action.remote);
-          await this.ensureLocalParentDirs(action.conflictPath);
-          await this.vault.adapter.writeBinary(action.conflictPath, remoteBuf);
+          try {
+            await this.ensureLocalParentDirs(action.conflictPath);
+            await this.vault.adapter.writeBinary(action.conflictPath, remoteBuf);
+          } catch (writeErr) {
+            throw new SyncError({
+              code: "E_FS_WRITE_FAILED",
+              message: `写入冲突副本失败: ${writeErr instanceof Error ? writeErr.message : String(writeErr)}`,
+            });
+          }
           const conflictStat = await this.vault.adapter.stat(action.conflictPath);
           const remoteHash =
             action.remote.quickXorHash ||
             computeQuickXorHash(new Uint8Array(remoteBuf));
 
-          // 2. Upload conflict copy to remote so both devices see both versions
           const remoteConflictItem = await this.client.uploadFile(
             joinRemotePath(remoteRoot, action.conflictPath),
             remoteBuf
           );
 
-          // 3. Upload local version to original remote path
           const localBuf = await this.vault.adapter.readBinary(action.path);
           const localHash = computeQuickXorHash(new Uint8Array(localBuf));
           const remoteOrigItem = await this.client.uploadFile(
@@ -395,22 +490,44 @@ export class SyncEngine {
               remoteHash,
               remoteConflictItem
             );
+          transferredBytes += remoteBuf.byteLength + localBuf.byteLength;
           report.conflictsResolved++;
         }
       } catch (err) {
-        const message = err instanceof Error ? err.message : String(err);
-        report.errors.push({
+        const fallback =
+          action.type === "download"
+            ? "E_DL_FAILED"
+            : action.type === "upload"
+              ? "E_UL_FAILED"
+              : action.type === "delete-remote"
+                ? "E_DEL_REMOTE_FAILED"
+                : "E_UNKNOWN";
+        const classified = classifyError(err, fallback);
+        latestError = {
+          code: classified.code,
+          httpStatus: classified.httpStatus,
+          graphCode: classified.graphCode,
+          hint: classified.hint,
           path: action.path,
           action: action.type,
-          message,
-        });
+          message: classified.message,
+        };
+        report.errors.push(latestError);
       } finally {
         completed++;
         onProgress?.({
           phase: "executing",
+          actionType: action.type,
           completed,
           total,
+          downloadedCount: report.downloaded,
+          uploadedCount: report.uploaded,
+          failedCount: report.errors.length,
+          transferredBytes,
+          totalBytes,
           currentPath: action.path,
+          detailText: `${actionVerb(action)} (${completed}/${total}): ${action.path}`,
+          latestError,
         });
       }
     };
@@ -423,7 +540,16 @@ export class SyncEngine {
 
     await this.saveSnapshot(nextSnapshot);
     report.finishedAt = Date.now();
-    onProgress?.({ phase: "done", completed: total, total });
+    onProgress?.({
+      phase: "done",
+      completed: total,
+      total,
+      downloadedCount: report.downloaded,
+      uploadedCount: report.uploaded,
+      failedCount: report.errors.length,
+      transferredBytes,
+      totalBytes,
+    });
     return report;
   }
 }
