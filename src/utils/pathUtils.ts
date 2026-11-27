@@ -87,7 +87,7 @@ export function isHardExcluded(relPath: string, configDir: string): boolean {
   if (cleanPath === ".nomedia") {
     return true;
   }
-  const cleanCfg = normalizeVaultPath(configDir || ".obsidian").toLowerCase();
+  const cleanCfg = normalizeVaultPath(configDir).toLowerCase();
 
   const hardBlocked = [
     `${cleanCfg}/plugins/${PLUGIN_ID}/data.json`,
@@ -122,7 +122,7 @@ export function shouldIgnorePath(
     return true;
   }
 
-  const cleanCfg = normalizeVaultPath(configDir || ".obsidian");
+  const cleanCfg = normalizeVaultPath(configDir);
   if (!syncConfigDir) {
     if (
       cleanPath === cleanCfg ||

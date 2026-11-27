@@ -71,7 +71,9 @@ export class SyncProgressModal extends Modal {
 
     if (p.phase === "scanning-local" || p.phase === "scanning-remote") {
       this.phaseEl.setText("阶段 1/2：扫描本地与云端目录");
-      this.fillEl.style.width = p.phase === "scanning-remote" ? "25%" : "10%";
+      this.fillEl.setCssProps({
+        width: p.phase === "scanning-remote" ? "25%" : "10%",
+      });
       this.statusEl.setText(p.detailText || "正在扫描文件...");
       if (p.currentPath) {
         this.pathEl.setText(p.currentPath);
@@ -81,7 +83,7 @@ export class SyncProgressModal extends Modal {
 
     if (p.phase === "planning") {
       this.phaseEl.setText("阶段 1/2：生成同步计划");
-      this.fillEl.style.width = "30%";
+      this.fillEl.setCssProps({ width: "30%" });
       this.statusEl.setText(p.detailText || "正在比对文件哈希...");
       return;
     }
@@ -92,7 +94,7 @@ export class SyncProgressModal extends Modal {
         p.total > 0
           ? Math.min(100, Math.round((p.completed / p.total) * 100))
           : 100;
-      this.fillEl.style.width = `${pct}%`;
+      this.fillEl.setCssProps({ width: `${pct}%` });
 
       const sizeInfo =
         p.totalBytes && p.totalBytes > 0

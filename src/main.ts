@@ -42,6 +42,7 @@ export default class OneDriveSyncPlugin extends Plugin {
 
     this.syncEngine = new SyncEngine({
       vault: this.app.vault,
+      fileManager: this.app.fileManager,
       client: this.client,
       getSettings: () => this.data.settings,
       getSnapshot: () => this.data.snapshot,

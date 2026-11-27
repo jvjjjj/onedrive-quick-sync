@@ -50,7 +50,7 @@ export function defaultHttpRequester(
     headers: options.headers,
     body: options.body,
     throw: false,
-  }) as Promise<HttpResponse>;
+  });
 }
 
 function encodeFormBody(params: Record<string, string>): string {

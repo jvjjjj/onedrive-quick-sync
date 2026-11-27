@@ -169,10 +169,12 @@ export class OneDriveSyncSettingTab extends PluginSettingTab {
           new FolderPickerModal(this.app, {
             client: this.plugin.client,
             initialPath: settings.remoteFolderPath,
-            onSelect: async (selected) => {
-              settings.remoteFolderPath = selected;
-              await this.plugin.savePluginData();
-              this.display();
+            onSelect: (selected) => {
+              void (async () => {
+                settings.remoteFolderPath = selected;
+                await this.plugin.savePluginData();
+                this.display();
+              })();
             },
           }).open();
         })
@@ -218,7 +220,7 @@ export class OneDriveSyncSettingTab extends PluginSettingTab {
       );
 
     new Setting(containerEl)
-      .setName("同步 .obsidian 配置目录")
+      .setName(`同步 ${this.app.vault.configDir} 配置目录`)
       .setDesc("开启后可同步外观主题与插件配置（已自动强制排除本插件登录凭据及 workspace.json）。")
       .addToggle((toggle) =>
         toggle.setValue(settings.syncConfigDir).onChange(async (val) => {
@@ -337,11 +339,13 @@ export class OneDriveSyncSettingTab extends PluginSettingTab {
     });
 
     const resetBtn = actionRow2.createEl("button", { text: "重置同步快照缓存" });
-    resetBtn.addEventListener("click", async () => {
-      this.plugin.data.snapshot = {};
-      this.plugin.data.initialSyncCompleted = false;
-      await this.plugin.savePluginData();
-      new Notice("已清空本地同步快照缓存。下次同步将显示详细进度并重新比对所有文件哈希。");
+    resetBtn.addEventListener("click", () => {
+      void (async () => {
+        this.plugin.data.snapshot = {};
+        this.plugin.data.initialSyncCompleted = false;
+        await this.plugin.savePluginData();
+        new Notice("已清空本地同步快照缓存。下次同步将显示详细进度并重新比对所有文件哈希。");
+      })();
     });
 
     if (this.plugin.lastReport) {

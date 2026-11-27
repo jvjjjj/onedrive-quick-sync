@@ -38,17 +38,17 @@ const REQUEST_TIMEOUT_MS = 45_000;
 
 function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
   return new Promise<T>((resolve, reject) => {
-    const timer = setTimeout(() => {
+    const timer = window.setTimeout(() => {
       reject(new Error(`${label} 请求超时 (${Math.round(ms / 1000)}s)`));
     }, ms);
     promise.then(
       (val) => {
-        clearTimeout(timer);
+        window.clearTimeout(timer);
         resolve(val);
       },
       (err) => {
-        clearTimeout(timer);
-        reject(err);
+        window.clearTimeout(timer);
+        reject(err instanceof Error ? err : new Error(String(err)));
       }
     );
   });

@@ -1,4 +1,4 @@
-import { TFile, type Vault } from "obsidian";
+import { type FileManager, TFile, type Vault } from "obsidian";
 import type { OneDriveClient } from "../onedrive/client";
 import type {
   DriveItem,
@@ -27,6 +27,7 @@ import { buildSyncPlan } from "./planner";
 
 export class SyncEngine {
   private vault: Vault;
+  private fileManager: FileManager;
   private client: OneDriveClient;
   private getSettings: () => PluginSettings;
   private getSnapshot: () => Record<string, SnapshotEntry>;
@@ -34,12 +35,14 @@ export class SyncEngine {
 
   constructor(opts: {
     vault: Vault;
+    fileManager: FileManager;
     client: OneDriveClient;
     getSettings: () => PluginSettings;
     getSnapshot: () => Record<string, SnapshotEntry>;
     saveSnapshot: (snapshot: Record<string, SnapshotEntry>) => Promise<void>;
   }) {
     this.vault = opts.vault;
+    this.fileManager = opts.fileManager;
     this.client = opts.client;
     this.getSettings = getSettingsSafe(opts.getSettings);
     this.getSnapshot = opts.getSnapshot;
@@ -71,7 +74,7 @@ export class SyncEngine {
   public async scanLocalFiles(): Promise<LocalFileMeta[]> {
     const settings = this.getSettings();
     const snapshot = this.getSnapshot();
-    const configDir = this.vault.configDir || ".obsidian";
+    const configDir = this.vault.configDir;
 
     const candidateMap = new Map<string, { path: string; mtime: number; size: number }>();
 
@@ -158,7 +161,7 @@ export class SyncEngine {
     }) => void
   ): Promise<RemoteFileMeta[]> {
     const settings = this.getSettings();
-    const configDir = this.vault.configDir || ".obsidian";
+    const configDir = this.vault.configDir;
     const remoteRoot = normalizeRemoteRoot(settings.remoteFolderPath);
 
     const rawRemotes = await this.client.listAllFilesRecursive(
@@ -240,7 +243,7 @@ export class SyncEngine {
   private async deleteLocalFile(relPath: string): Promise<void> {
     const abstract = this.vault.getAbstractFileByPath(relPath);
     if (abstract instanceof TFile) {
-      await this.vault.trash(abstract, true);
+      await this.fileManager.trashFile(abstract);
       return;
     }
     if (await this.vault.adapter.exists(relPath)) {
