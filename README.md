@@ -1,5 +1,7 @@
 # OneDrive Quick Sync
 
+**简体中文** | [English](./README_EN.md)
+
 一款专为 **Obsidian 手机端（Android / iOS）与桌面端（Windows / macOS / Linux）** 打造的 Microsoft OneDrive 双向同步插件。免自建服务器、免注册 Azure 应用即可开箱即用，直接与微软官方接口通信。
 
 > Synchronize your Obsidian vault with any folder in **Microsoft OneDrive** (Personal or Work/School) across **Mobile (iOS / Android)** and **Desktop** — zero third-party relays, pure QuickXorHash three-way sync, and OAuth 2.0 Device Code login.
