@@ -137,7 +137,7 @@ export class SyncResultModal extends Modal {
     super(app);
     this.report = report;
     this.meta = {
-      version: meta?.version ?? "1.0.8",
+      version: meta?.version ?? "1.0.9",
       remoteFolderPath: meta?.remoteFolderPath ?? "/",
     };
   }

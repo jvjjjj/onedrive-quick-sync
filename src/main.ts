@@ -351,17 +351,15 @@ export default class OneDriveSyncPlugin extends Plugin {
           version: this.manifest.version,
           remoteFolderPath: this.data.settings.remoteFolderPath,
         }).open();
-      } else if (isFirstSync || opts?.showResultModal) {
-        new SyncResultModal(this.app, report, {
-          version: this.manifest.version,
-          remoteFolderPath: this.data.settings.remoteFolderPath,
-        }).open();
-      } else if (this.data.settings.showNotifications) {
-        this.showSingleNotice(
-          changedCount === 0
-            ? "OneDrive 同步完成：已是最新，无变更"
-            : `OneDrive 同步完成 (${summary})`
-        );
+      } else if (changedCount > 0) {
+        if (isFirstSync || opts?.showResultModal) {
+          new SyncResultModal(this.app, report, {
+            version: this.manifest.version,
+            remoteFolderPath: this.data.settings.remoteFolderPath,
+          }).open();
+        } else if (this.data.settings.showNotifications) {
+          this.showSingleNotice(`OneDrive 同步完成 (${summary})`);
+        }
       }
     } catch (err) {
       const classified = classifyError(err);

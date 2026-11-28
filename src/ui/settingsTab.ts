@@ -300,7 +300,7 @@ export class OneDriveSyncSettingTab extends PluginSettingTab {
           },
           {
             name: "显示同步通知",
-            desc: "同步完成或出错时弹出状态提示。",
+            desc: "仅在有文件变更同步完成或发生错误时弹出提示（无变更时不弹窗）。",
             aliases: ["notifications", "通知"],
             control: {
               type: "toggle",
@@ -786,6 +786,7 @@ export class OneDriveSyncSettingTab extends PluginSettingTab {
 
     new Setting(containerEl)
       .setName("显示同步通知")
+      .setDesc("仅在有文件变更同步完成或发生错误时弹出提示（无变更时不弹窗）。")
       .addToggle((toggle) =>
         toggle.setValue(settings.showNotifications).onChange((val) => {
           void (async () => {

@@ -16,7 +16,7 @@ Synchronize your Obsidian vault with any folder in **Microsoft OneDrive** (Perso
 - **Large File Upload Sessions & OOM Protection**: Files larger than 4 MiB automatically use Microsoft Graph Upload Sessions (320 KiB-aligned chunks), plus a configurable per-file size limit (default 50 MB) to prevent mobile out-of-memory crashes.
 - **Mobile-Friendly Experience**:
   - **Automatic `.nomedia` creation**: Creates a local-only `.nomedia` file in the vault root by default so Android gallery apps ignore note attachments (never uploaded to OneDrive).
-  - **Clean, non-intrusive notifications**: Displays a detailed live progress modal on the initial full sync; subsequent syncs run quietly and show only a single summary/error notice without stacked popups.
+  - **Clean, non-intrusive notifications**: Displays a detailed live progress modal on the initial full sync; subsequent syncs run quietly and only show a popup/notice when files actually changed or an error occurred (staying silent when already up to date).
   - **Structured error codes & one-tap diagnostic copy**: Errors are grouped by error code with troubleshooting hints. Tap any error group or line to copy details, or copy the full diagnostic log in one click.
 - **Strict Credential Isolation**: Even when `.obsidian` config directory sync is enabled, this plugin's `data.json` (OAuth tokens), `workspace.json`, `workspace-mobile.json`, and `.nomedia` are always excluded.
 - **Obsidian 1.13+ Declarative Settings & Search**: Implements `getSettingDefinitions()` so all settings appear in Obsidian's global Settings Search on 1.13.0+, while maintaining full backward compatibility down to Obsidian `1.6.6`.

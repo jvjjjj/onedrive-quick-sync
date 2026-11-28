@@ -1,7 +1,7 @@
 {
   "id": "onedrive-quick-sync",
   "name": "OneDrive Quick Sync",
-  "version": "1.0.8",
+  "version": "1.0.9",
   "minAppVersion": "1.6.6",
   "description": "Synchronize your vault with any Microsoft OneDrive folder on mobile and desktop using QuickXorHash and device code authentication.",
   "author": "jvjjjj",
