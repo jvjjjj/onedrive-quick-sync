@@ -2,6 +2,7 @@ import {
   App,
   Notice,
   PluginSettingTab,
+  requireApiVersion,
   Setting,
   type SettingDefinitionItem,
 } from "obsidian";
@@ -68,7 +69,7 @@ export class OneDriveSyncSettingTab extends PluginSettingTab {
                     void (async () => {
                       await this.plugin.authManager.signOut();
                       new Notice("已退出 OneDrive 登录。");
-                      this.update();
+                      this.refreshDeclarative();
                     })();
                   });
                 } else {
@@ -84,7 +85,7 @@ export class OneDriveSyncSettingTab extends PluginSettingTab {
                         authManager: this.plugin.authManager,
                         clientId: settings.clientId.trim(),
                         tenant: settings.tenant,
-                        onSuccess: () => this.update(),
+                        onSuccess: () => this.refreshDeclarative(),
                       }).open();
                     });
                 }
@@ -128,7 +129,7 @@ export class OneDriveSyncSettingTab extends PluginSettingTab {
                       );
                       await this.plugin.savePluginData();
                       new Notice("已恢复默认公共 Client ID。");
-                      this.update();
+                      this.refreshDeclarative();
                     })();
                   })
                 );
@@ -188,7 +189,7 @@ export class OneDriveSyncSettingTab extends PluginSettingTab {
                         void (async () => {
                           settings.remoteFolderPath = selected;
                           await this.plugin.savePluginData();
-                          this.update();
+                          this.refreshDeclarative();
                         })();
                       },
                     }).open();
@@ -469,6 +470,15 @@ export class OneDriveSyncSettingTab extends PluginSettingTab {
         return;
     }
     await this.plugin.savePluginData();
+  }
+
+  /**
+   * Refreshes declarative settings on Obsidian 1.13.0+.
+   */
+  private refreshDeclarative(): void {
+    if (requireApiVersion("1.13.0")) {
+      this.update();
+    }
   }
 
   /**
